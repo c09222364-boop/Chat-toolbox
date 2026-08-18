@@ -1,3 +1,98 @@
+function worldbookEntryIdentifier(entry, fallback = '') {
+    const value = entry?.uid ?? entry?.id ?? fallback;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number >= 0 ? number : null;
+}
+
+function worldbookOriginalExtensionValue(raw, camelKey, snakeKey, fallback) {
+    if (raw?.[camelKey] !== undefined) return raw[camelKey];
+    if (raw?.extensions?.[snakeKey] !== undefined) return raw.extensions[snakeKey];
+    return fallback;
+}
+
+function synchronizeWorldbookOriginalEntry(existing, raw, uid, displayIndex) {
+    const source = raw && typeof raw === 'object' ? raw : {};
+    const original = existing && typeof existing === 'object' ? { ...existing } : {};
+    const extensions = {
+        ...(original.extensions && typeof original.extensions === 'object' ? original.extensions : {}),
+        ...(source.extensions && typeof source.extensions === 'object' ? source.extensions : {}),
+    };
+    const position = Number(source.position ?? extensions.position);
+    const triggers = worldbookOriginalExtensionValue(source, 'triggers', 'triggers', []);
+
+    extensions.display_index = Number.isFinite(Number(source.displayIndex)) ? Number(source.displayIndex) : displayIndex;
+    extensions.exclude_recursion = Boolean(worldbookOriginalExtensionValue(source, 'excludeRecursion', 'exclude_recursion', false));
+    extensions.prevent_recursion = Boolean(worldbookOriginalExtensionValue(source, 'preventRecursion', 'prevent_recursion', false));
+    extensions.delay_until_recursion = Boolean(worldbookOriginalExtensionValue(source, 'delayUntilRecursion', 'delay_until_recursion', false));
+    extensions.depth = Number(worldbookOriginalExtensionValue(source, 'depth', 'depth', 4));
+    extensions.probability = Number(worldbookOriginalExtensionValue(source, 'probability', 'probability', 100));
+    extensions.useProbability = Boolean(worldbookOriginalExtensionValue(source, 'useProbability', 'useProbability', true));
+    extensions.position = Number.isInteger(position) ? position : 1;
+    extensions.role = Number(worldbookOriginalExtensionValue(source, 'role', 'role', 0));
+    extensions.selectiveLogic = Number(worldbookOriginalExtensionValue(source, 'selectiveLogic', 'selectiveLogic', 0));
+    extensions.outlet_name = String(worldbookOriginalExtensionValue(source, 'outletName', 'outlet_name', ''));
+    extensions.group = String(worldbookOriginalExtensionValue(source, 'group', 'group', ''));
+    extensions.group_override = Boolean(worldbookOriginalExtensionValue(source, 'groupOverride', 'group_override', false));
+    extensions.group_weight = Number(worldbookOriginalExtensionValue(source, 'groupWeight', 'group_weight', 100));
+    extensions.scan_depth = worldbookOriginalExtensionValue(source, 'scanDepth', 'scan_depth', null);
+    extensions.case_sensitive = worldbookOriginalExtensionValue(source, 'caseSensitive', 'case_sensitive', null);
+    extensions.match_whole_words = worldbookOriginalExtensionValue(source, 'matchWholeWords', 'match_whole_words', null);
+    extensions.use_group_scoring = worldbookOriginalExtensionValue(source, 'useGroupScoring', 'use_group_scoring', null);
+    extensions.automation_id = String(worldbookOriginalExtensionValue(source, 'automationId', 'automation_id', ''));
+    extensions.vectorized = Boolean(worldbookOriginalExtensionValue(source, 'vectorized', 'vectorized', false));
+    extensions.sticky = worldbookOriginalExtensionValue(source, 'sticky', 'sticky', null);
+    extensions.cooldown = worldbookOriginalExtensionValue(source, 'cooldown', 'cooldown', null);
+    extensions.delay = worldbookOriginalExtensionValue(source, 'delay', 'delay', null);
+    extensions.match_persona_description = Boolean(worldbookOriginalExtensionValue(source, 'matchPersonaDescription', 'match_persona_description', false));
+    extensions.match_character_description = Boolean(worldbookOriginalExtensionValue(source, 'matchCharacterDescription', 'match_character_description', false));
+    extensions.match_character_personality = Boolean(worldbookOriginalExtensionValue(source, 'matchCharacterPersonality', 'match_character_personality', false));
+    extensions.match_character_depth_prompt = Boolean(worldbookOriginalExtensionValue(source, 'matchCharacterDepthPrompt', 'match_character_depth_prompt', false));
+    extensions.match_scenario = Boolean(worldbookOriginalExtensionValue(source, 'matchScenario', 'match_scenario', false));
+    extensions.match_creator_notes = Boolean(worldbookOriginalExtensionValue(source, 'matchCreatorNotes', 'match_creator_notes', false));
+    extensions.triggers = Array.isArray(triggers) ? [...triggers] : [];
+    extensions.ignore_budget = Boolean(worldbookOriginalExtensionValue(source, 'ignoreBudget', 'ignore_budget', false));
+
+    return {
+        ...original,
+        id: uid,
+        uid,
+        keys: Array.isArray(source.key) ? [...source.key] : [],
+        secondary_keys: Array.isArray(source.keysecondary) ? [...source.keysecondary] : [],
+        comment: String(source.comment ?? ''),
+        content: String(source.content ?? ''),
+        constant: Boolean(source.constant),
+        selective: Boolean(source.selective),
+        selectiveLogic: Number(source.selectiveLogic ?? extensions.selectiveLogic ?? 0),
+        insertion_order: Number(source.order ?? 0),
+        enabled: !Boolean(source.disable),
+        position: extensions.position === 0 ? 'before_char' : 'after_char',
+        extensions,
+    };
+}
+
+/**
+ * Keep the character-card copy of an embedded lorebook aligned with the
+ * internal SillyTavern entries object. Standalone lorebooks have no
+ * originalData.entries array and pass through unchanged.
+ */
+export function synchronizeWorldbookOriginalData(document) {
+    if (!document || typeof document !== 'object' || !Array.isArray(document.originalData?.entries)) return document;
+    const entries = document.entries && typeof document.entries === 'object' ? document.entries : {};
+    const originals = document.originalData.entries;
+    const originalByUid = new Map();
+    originals.forEach((entry, index) => {
+        const uid = worldbookEntryIdentifier(entry, index);
+        if (uid !== null && !originalByUid.has(uid)) originalByUid.set(uid, entry);
+    });
+    const synchronized = Object.entries(entries).map(([key, raw], index) => {
+        const uid = worldbookEntryIdentifier(raw, key);
+        if (uid === null) return null;
+        return synchronizeWorldbookOriginalEntry(originalByUid.get(uid), raw, uid, index);
+    }).filter(Boolean);
+    document.originalData = { ...document.originalData, entries: synchronized };
+    return document;
+}
+
 export function createWorldbookModule(deps) {
     const {
         host, getContext, getChat, chatKey, currentCharacterCard, deepClone,
@@ -80,7 +175,8 @@ export function createWorldbookModule(deps) {
         const verifyAfterSave = normalized.verify === true;
         const context = getContext();
         if (typeof context.saveWorldInfo !== 'function') throw new Error('酒馆没有提供可用的世界书保存接口');
-        const saved = await context.saveWorldInfo(name, deepClone(data), Boolean(immediate));
+        const prepared = synchronizeWorldbookOriginalData(deepClone(data));
+        const saved = await context.saveWorldInfo(name, prepared, Boolean(immediate));
         if (refreshList) {
             try { await context.updateWorldInfoList?.(); } catch (_) {}
         }
@@ -88,7 +184,7 @@ export function createWorldbookModule(deps) {
         // /api/worldinfo/get。跨书移动、重命名等会删除来源数据的操作仍显式
         // 开启 verify，确保目标真实写入后再继续。
         if (!verifyAfterSave) {
-            const result = saved && typeof saved === 'object' ? saved : data;
+            const result = saved && typeof saved === 'object' ? saved : prepared;
             if (!result || typeof result.entries !== 'object') throw new Error('世界书保存结果无效');
             return deepClone(result);
         }
