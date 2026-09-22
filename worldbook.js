@@ -6,7 +6,7 @@ function worldbookEntryIdentifier(entry, fallback = '') {
     return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
-function worldbookOriginalExtensionValue(raw, camelKey, snakeKey, fallback) {
+function worldbookOriginalExtensionValue(raw, camelKey, snakeKey = camelKey, fallback = null) {
     if (raw?.[camelKey] !== undefined) return raw[camelKey];
     if (raw?.extensions?.[snakeKey] !== undefined) return raw.extensions[snakeKey];
     return fallback;
@@ -177,11 +177,7 @@ export function createWorldbookModule(deps) {
         return deepClone(await stProxyJson('/api/worldinfo/get', { name }));
     }
     
-    async function saveWorldInfoDocument(name, data, options = {}) {
-        const normalized = typeof options === 'boolean' ? { immediate: options } : (options || {});
-        const immediate = normalized.immediate !== false;
-        const refreshList = normalized.refreshList === true;
-        const verifyAfterSave = normalized.verify === true;
+    async function saveWorldInfoDocument(name, data, { immediate = true, refreshList = false, verify: verifyAfterSave = false } = {}) {
         const context = getContext();
         if (typeof context.saveWorldInfo !== 'function') throw new Error('酒馆没有提供可用的世界书保存接口');
         const prepared = synchronizeWorldbookOriginalData(deepClone(data));
@@ -462,6 +458,12 @@ export function createWorldbookModule(deps) {
             worldbookDirty = Boolean(pendingDocument);
             worldbookSimulation = null;
         } catch (error) {
+            worldbookDocument = null;
+            worldbookEntries = [];
+            worldbookEditingUid = '';
+            worldbookDraft = null;
+            worldbookDraftDirty = false;
+            worldbookDirty = false;
             notify(`读取世界书失败：${error.message}`, 'error');
         } finally {
             worldbookLoading = false;
@@ -471,13 +473,12 @@ export function createWorldbookModule(deps) {
         }
     }
     
-    function canDiscardWorldbookChanges() {
+    function stageWorldbookDraft() {
         if (worldbookDraftDirty) applyWorldbookDraft({ quiet: true });
-        return true;
     }
     
     async function chooseWorldbook(name) {
-        if (!canDiscardWorldbookChanges()) return renderPanel();
+        stageWorldbookDraft();
         return loadWorldbookManager({ force: false, book: name });
     }
     
@@ -561,7 +562,7 @@ export function createWorldbookModule(deps) {
     }
     
     async function saveCurrentWorldbook() {
-        if (!worldbookBook || worldbookSaving) return false;
+        if (!worldbookBook || !worldbookDocument || worldbookSaving) return false;
         if (worldbookDraftDirty) applyWorldbookDraft({ quiet: true });
         worldbookSaving = true;
         renderPanel();
@@ -606,7 +607,7 @@ export function createWorldbookModule(deps) {
     }
     
     async function createWorldbookBook() {
-        if ((worldbookDraftDirty || worldbookDirty) && !canDiscardWorldbookChanges()) return;
+        stageWorldbookDraft();
         const name = String(await requestDialog({
             kind: 'prompt',
             title: '新建世界书',
@@ -638,6 +639,7 @@ export function createWorldbookModule(deps) {
         if (!confirmed) return;
         try {
             await stProxyJson('/api/worldinfo/delete', { name: book });
+            worldbookPendingDocuments.delete(book);
             worldbookBooks = [];
             await loadWorldbookManager({ force: true });
             notify(`世界书“${book}”已删除`, 'success');
@@ -664,6 +666,7 @@ export function createWorldbookModule(deps) {
             const next = { ...(worldbookDocument || {}), entries: serializeWorldbookRecords(worldbookEntries) };
             await saveWorldInfoDocument(name, next, { immediate: true, refreshList: true, verify: true });
             await stProxyJson('/api/worldinfo/delete', { name: oldName });
+            worldbookPendingDocuments.delete(oldName);
             worldbookBooks = [];
             await loadWorldbookManager({ force: true, book: name });
             notify(`世界书已重命名为“${name}”`, 'success');
@@ -765,10 +768,6 @@ export function createWorldbookModule(deps) {
         return String(worldbookRecordLabel(record) || '').trim();
     }
 
-    function worldbookCompareValue(raw, key, extensionKey = key, fallback = null) {
-        return worldbookOriginalExtensionValue(raw, key, extensionKey, fallback);
-    }
-
     function worldbookUnknownDifferenceKeys(a, b) {
         const knownTop = new Set([
             'uid', 'displayIndex', 'comment', 'name', 'title', 'content', 'key', 'keysecondary', 'constant', 'selective', 'selectiveLogic',
@@ -808,20 +807,20 @@ export function createWorldbookModule(deps) {
         if (worldbookPosition(a) !== worldbookPosition(b)) differences.push('位置');
         if (worldbookDepth(a) !== worldbookDepth(b)) differences.push('深度');
         if (worldbookOrder(a) !== worldbookOrder(b)) differences.push('优先级');
-        if (Boolean(a.excludeRecursion) !== Boolean(b.excludeRecursion) || Boolean(a.preventRecursion) !== Boolean(b.preventRecursion) || worldbookCompareValue(a, 'delayUntilRecursion', 'delay_until_recursion', false) !== worldbookCompareValue(b, 'delayUntilRecursion', 'delay_until_recursion', false)) differences.push('递归设置');
-        if (worldbookCompareValue(a, 'useProbability', 'useProbability', true) !== worldbookCompareValue(b, 'useProbability', 'useProbability', true) || Number(worldbookCompareValue(a, 'probability', 'probability', 100)) !== Number(worldbookCompareValue(b, 'probability', 'probability', 100))) differences.push('触发概率');
-        if (worldbookCompareValue(a, 'role', 'role', 0) !== worldbookCompareValue(b, 'role', 'role', 0)) differences.push('消息角色');
-        if (worldbookCompareValue(a, 'scanDepth', 'scan_depth', null) !== worldbookCompareValue(b, 'scanDepth', 'scan_depth', null)) differences.push('扫描深度');
-        if (worldbookCompareValue(a, 'caseSensitive', 'case_sensitive', null) !== worldbookCompareValue(b, 'caseSensitive', 'case_sensitive', null) || worldbookCompareValue(a, 'matchWholeWords', 'match_whole_words', null) !== worldbookCompareValue(b, 'matchWholeWords', 'match_whole_words', null) || worldbookCompareValue(a, 'useGroupScoring', 'use_group_scoring', null) !== worldbookCompareValue(b, 'useGroupScoring', 'use_group_scoring', null)) differences.push('匹配规则');
-        if (String(worldbookCompareValue(a, 'group', 'group', '')) !== String(worldbookCompareValue(b, 'group', 'group', '')) || Boolean(worldbookCompareValue(a, 'groupOverride', 'group_override', false)) !== Boolean(worldbookCompareValue(b, 'groupOverride', 'group_override', false)) || Number(worldbookCompareValue(a, 'groupWeight', 'group_weight', 100)) !== Number(worldbookCompareValue(b, 'groupWeight', 'group_weight', 100))) differences.push('分组设置');
-        if (worldbookCompareValue(a, 'sticky', 'sticky', null) !== worldbookCompareValue(b, 'sticky', 'sticky', null) || worldbookCompareValue(a, 'cooldown', 'cooldown', null) !== worldbookCompareValue(b, 'cooldown', 'cooldown', null) || worldbookCompareValue(a, 'delay', 'delay', null) !== worldbookCompareValue(b, 'delay', 'delay', null)) differences.push('定时效果');
-        if (String(worldbookCompareValue(a, 'automationId', 'automation_id', '')) !== String(worldbookCompareValue(b, 'automationId', 'automation_id', ''))) differences.push('自动化 ID');
-        if (Boolean(worldbookCompareValue(a, 'vectorized', 'vectorized', false)) !== Boolean(worldbookCompareValue(b, 'vectorized', 'vectorized', false))) differences.push('向量化');
-        if (String(worldbookCompareValue(a, 'outletName', 'outlet_name', '')) !== String(worldbookCompareValue(b, 'outletName', 'outlet_name', ''))) differences.push('命名出口');
+        if (Boolean(a.excludeRecursion) !== Boolean(b.excludeRecursion) || Boolean(a.preventRecursion) !== Boolean(b.preventRecursion) || worldbookOriginalExtensionValue(a, 'delayUntilRecursion', 'delay_until_recursion', false) !== worldbookOriginalExtensionValue(b, 'delayUntilRecursion', 'delay_until_recursion', false)) differences.push('递归设置');
+        if (worldbookOriginalExtensionValue(a, 'useProbability', 'useProbability', true) !== worldbookOriginalExtensionValue(b, 'useProbability', 'useProbability', true) || Number(worldbookOriginalExtensionValue(a, 'probability', 'probability', 100)) !== Number(worldbookOriginalExtensionValue(b, 'probability', 'probability', 100))) differences.push('触发概率');
+        if (worldbookOriginalExtensionValue(a, 'role', 'role', 0) !== worldbookOriginalExtensionValue(b, 'role', 'role', 0)) differences.push('消息角色');
+        if (worldbookOriginalExtensionValue(a, 'scanDepth', 'scan_depth', null) !== worldbookOriginalExtensionValue(b, 'scanDepth', 'scan_depth', null)) differences.push('扫描深度');
+        if (worldbookOriginalExtensionValue(a, 'caseSensitive', 'case_sensitive', null) !== worldbookOriginalExtensionValue(b, 'caseSensitive', 'case_sensitive', null) || worldbookOriginalExtensionValue(a, 'matchWholeWords', 'match_whole_words', null) !== worldbookOriginalExtensionValue(b, 'matchWholeWords', 'match_whole_words', null) || worldbookOriginalExtensionValue(a, 'useGroupScoring', 'use_group_scoring', null) !== worldbookOriginalExtensionValue(b, 'useGroupScoring', 'use_group_scoring', null)) differences.push('匹配规则');
+        if (String(worldbookOriginalExtensionValue(a, 'group', 'group', '')) !== String(worldbookOriginalExtensionValue(b, 'group', 'group', '')) || Boolean(worldbookOriginalExtensionValue(a, 'groupOverride', 'group_override', false)) !== Boolean(worldbookOriginalExtensionValue(b, 'groupOverride', 'group_override', false)) || Number(worldbookOriginalExtensionValue(a, 'groupWeight', 'group_weight', 100)) !== Number(worldbookOriginalExtensionValue(b, 'groupWeight', 'group_weight', 100))) differences.push('分组设置');
+        if (worldbookOriginalExtensionValue(a, 'sticky', 'sticky', null) !== worldbookOriginalExtensionValue(b, 'sticky', 'sticky', null) || worldbookOriginalExtensionValue(a, 'cooldown', 'cooldown', null) !== worldbookOriginalExtensionValue(b, 'cooldown', 'cooldown', null) || worldbookOriginalExtensionValue(a, 'delay', 'delay', null) !== worldbookOriginalExtensionValue(b, 'delay', 'delay', null)) differences.push('定时效果');
+        if (String(worldbookOriginalExtensionValue(a, 'automationId', 'automation_id', '')) !== String(worldbookOriginalExtensionValue(b, 'automationId', 'automation_id', ''))) differences.push('自动化 ID');
+        if (Boolean(worldbookOriginalExtensionValue(a, 'vectorized', 'vectorized', false)) !== Boolean(worldbookOriginalExtensionValue(b, 'vectorized', 'vectorized', false))) differences.push('向量化');
+        if (String(worldbookOriginalExtensionValue(a, 'outletName', 'outlet_name', '')) !== String(worldbookOriginalExtensionValue(b, 'outletName', 'outlet_name', ''))) differences.push('命名出口');
         const matchSourceKeys = ['matchPersonaDescription', 'matchCharacterDescription', 'matchCharacterPersonality', 'matchCharacterDepthPrompt', 'matchScenario', 'matchCreatorNotes'];
-        if (matchSourceKeys.some((key) => Boolean(worldbookCompareValue(a, key, key.replace(/[A-Z]/g, (value) => `_${value.toLowerCase()}`), false)) !== Boolean(worldbookCompareValue(b, key, key.replace(/[A-Z]/g, (value) => `_${value.toLowerCase()}`), false))) || !same(a.characterFilter || null, b.characterFilter || null)) differences.push('匹配范围');
-        if (!same(worldbookCompareValue(a, 'triggers', 'triggers', []), worldbookCompareValue(b, 'triggers', 'triggers', []))) differences.push('生成触发器');
-        if (Boolean(worldbookCompareValue(a, 'ignoreBudget', 'ignore_budget', false)) !== Boolean(worldbookCompareValue(b, 'ignoreBudget', 'ignore_budget', false))) differences.push('预算设置');
+        if (matchSourceKeys.some((key) => Boolean(worldbookOriginalExtensionValue(a, key, key.replace(/[A-Z]/g, (value) => `_${value.toLowerCase()}`), false)) !== Boolean(worldbookOriginalExtensionValue(b, key, key.replace(/[A-Z]/g, (value) => `_${value.toLowerCase()}`), false))) || !same(a.characterFilter || null, b.characterFilter || null)) differences.push('匹配范围');
+        if (!same(worldbookOriginalExtensionValue(a, 'triggers', 'triggers', []), worldbookOriginalExtensionValue(b, 'triggers', 'triggers', []))) differences.push('生成触发器');
+        if (Boolean(worldbookOriginalExtensionValue(a, 'ignoreBudget', 'ignore_budget', false)) !== Boolean(worldbookOriginalExtensionValue(b, 'ignoreBudget', 'ignore_budget', false))) differences.push('预算设置');
         if (Boolean(a.addMemo) !== Boolean(b.addMemo)) differences.push('备注设置');
         if (String(a.comment || '') !== String(b.comment || '') || String(a.name || '') !== String(b.name || '') || String(a.title || '') !== String(b.title || '')) differences.push('名称字段');
         const unknown = worldbookUnknownDifferenceKeys(a, b);
@@ -1244,7 +1243,7 @@ export function createWorldbookModule(deps) {
             }
             triggered.push({ uid: record.uid, label: worldbookRecordLabel(record), reason: details.join('；'), raw });
         }
-        const templateState = { api: null, env: null, used: false };
+        const templateState = { api: null, env: null };
         let templateFailures = 0;
         for (let index = 0; index < triggered.length; index += 1) {
             const item = triggered[index];
@@ -1385,18 +1384,18 @@ export function createWorldbookModule(deps) {
             if (differences.includes(label)) chips.push(`<span class="is-different">${escapeHTML(label)}：${escapeHTML(value)}</span>`);
         };
         const onOffDefault = (value) => value === null || value === undefined ? '继承全局' : value ? '开启' : '关闭';
-        const probabilityEnabled = Boolean(worldbookCompareValue(raw, 'useProbability', 'useProbability', true));
-        add('触发概率', probabilityEnabled ? `${Number(worldbookCompareValue(raw, 'probability', 'probability', 100))}%` : '不启用概率');
-        const role = Number(worldbookCompareValue(raw, 'role', 'role', 0));
+        const probabilityEnabled = Boolean(worldbookOriginalExtensionValue(raw, 'useProbability', 'useProbability', true));
+        add('触发概率', probabilityEnabled ? `${Number(worldbookOriginalExtensionValue(raw, 'probability', 'probability', 100))}%` : '不启用概率');
+        const role = Number(worldbookOriginalExtensionValue(raw, 'role', 'role', 0));
         add('消息角色', ['system', 'user', 'assistant'][role] || String(role));
-        const scanDepth = worldbookCompareValue(raw, 'scanDepth', 'scan_depth', null);
+        const scanDepth = worldbookOriginalExtensionValue(raw, 'scanDepth', 'scan_depth', null);
         add('扫描深度', scanDepth === null || scanDepth === undefined ? '继承全局' : String(scanDepth));
-        add('匹配规则', `大小写 ${onOffDefault(worldbookCompareValue(raw, 'caseSensitive', 'case_sensitive', null))} · 全词 ${onOffDefault(worldbookCompareValue(raw, 'matchWholeWords', 'match_whole_words', null))} · 分组评分 ${onOffDefault(worldbookCompareValue(raw, 'useGroupScoring', 'use_group_scoring', null))}`);
-        add('分组设置', `分组 ${String(worldbookCompareValue(raw, 'group', 'group', '')) || '无'} · 覆盖 ${worldbookCompareValue(raw, 'groupOverride', 'group_override', false) ? '开' : '关'} · 权重 ${Number(worldbookCompareValue(raw, 'groupWeight', 'group_weight', 100))}`);
-        add('定时效果', `粘性 ${worldbookCompareValue(raw, 'sticky', 'sticky', null) ?? 0} · 冷却 ${worldbookCompareValue(raw, 'cooldown', 'cooldown', null) ?? 0} · 延迟 ${worldbookCompareValue(raw, 'delay', 'delay', null) ?? 0}`);
-        add('自动化 ID', String(worldbookCompareValue(raw, 'automationId', 'automation_id', '')) || '无');
-        add('向量化', worldbookCompareValue(raw, 'vectorized', 'vectorized', false) ? '开启' : '关闭');
-        add('命名出口', String(worldbookCompareValue(raw, 'outletName', 'outlet_name', '')) || '无');
+        add('匹配规则', `大小写 ${onOffDefault(worldbookOriginalExtensionValue(raw, 'caseSensitive', 'case_sensitive', null))} · 全词 ${onOffDefault(worldbookOriginalExtensionValue(raw, 'matchWholeWords', 'match_whole_words', null))} · 分组评分 ${onOffDefault(worldbookOriginalExtensionValue(raw, 'useGroupScoring', 'use_group_scoring', null))}`);
+        add('分组设置', `分组 ${String(worldbookOriginalExtensionValue(raw, 'group', 'group', '')) || '无'} · 覆盖 ${worldbookOriginalExtensionValue(raw, 'groupOverride', 'group_override', false) ? '开' : '关'} · 权重 ${Number(worldbookOriginalExtensionValue(raw, 'groupWeight', 'group_weight', 100))}`);
+        add('定时效果', `粘性 ${worldbookOriginalExtensionValue(raw, 'sticky', 'sticky', null) ?? 0} · 冷却 ${worldbookOriginalExtensionValue(raw, 'cooldown', 'cooldown', null) ?? 0} · 延迟 ${worldbookOriginalExtensionValue(raw, 'delay', 'delay', null) ?? 0}`);
+        add('自动化 ID', String(worldbookOriginalExtensionValue(raw, 'automationId', 'automation_id', '')) || '无');
+        add('向量化', worldbookOriginalExtensionValue(raw, 'vectorized', 'vectorized', false) ? '开启' : '关闭');
+        add('命名出口', String(worldbookOriginalExtensionValue(raw, 'outletName', 'outlet_name', '')) || '无');
         if (differences.includes('匹配范围')) {
             const sourceLabels = [
                 ['matchPersonaDescription', 'match_persona_description', '用户设定'],
@@ -1405,13 +1404,13 @@ export function createWorldbookModule(deps) {
                 ['matchCharacterDepthPrompt', 'match_character_depth_prompt', '角色注释'],
                 ['matchScenario', 'match_scenario', '场景'],
                 ['matchCreatorNotes', 'match_creator_notes', '创作者注释'],
-            ].filter(([key, extensionKey]) => Boolean(worldbookCompareValue(raw, key, extensionKey, false))).map(([, , label]) => label);
+            ].filter(([key, extensionKey]) => Boolean(worldbookOriginalExtensionValue(raw, key, extensionKey, false))).map(([, , label]) => label);
             if (raw.characterFilter) sourceLabels.push('角色/标签过滤');
             chips.push(`<span class="is-different">匹配范围：${escapeHTML(sourceLabels.join('、') || '仅聊天内容')}</span>`);
         }
-        const triggers = worldbookCompareValue(raw, 'triggers', 'triggers', []);
+        const triggers = worldbookOriginalExtensionValue(raw, 'triggers', 'triggers', []);
         add('生成触发器', Array.isArray(triggers) && triggers.length ? triggers.map((item) => typeof item === 'string' ? item : JSON.stringify(item)).join('、') : '全部');
-        add('预算设置', worldbookCompareValue(raw, 'ignoreBudget', 'ignore_budget', false) ? '忽略预算' : '遵循预算');
+        add('预算设置', worldbookOriginalExtensionValue(raw, 'ignoreBudget', 'ignore_budget', false) ? '忽略预算' : '遵循预算');
         add('备注设置', raw.addMemo ? '使用条目名称作为备注' : '不使用备注');
         add('名称字段', String(raw.comment || raw.name || raw.title || '') || '空');
         differences.filter((label) => label.startsWith('扩展字段：')).forEach((label) => chips.push(`<span class="is-different">${escapeHTML(label)}</span>`));
@@ -1430,7 +1429,7 @@ export function createWorldbookModule(deps) {
         const differenceClass = (name) => differences.includes(name) ? ' class="is-different"' : '';
         return `<div class="ctb-preset-compare-side ctb-worldbook-compare-side">
             <div class="ctb-preset-compare-side-head"><small>${escapeHTML(sideName)}</small><button type="button" class="ctb-button ctb-preset-compare-edit" data-action="edit-worldbook-compare-entry" data-worldbook-compare-side="${side}" data-worldbook-uid="${escapeHTML(record.uid)}">编辑并保存</button></div>
-            <div class="ctb-worldbook-compare-meta"><span${differenceClass('状态')}>${escapeHTML(status)}</span><span${differenceClass('位置')}>${escapeHTML(position)}</span><span${differenceClass('深度')}>深度 ${worldbookDepth(raw)}</span><span${differenceClass('优先级')}>优先级 ${worldbookOrder(raw)}</span><span${differenceClass('关键词')}>主关键词：${escapeHTML(primary)}</span><span${differenceClass('关键词')}>次要关键词：${escapeHTML(secondary)}</span>${differences.includes('递归设置') ? `<span class="is-different">递归：不可递归 ${raw.excludeRecursion ? '开' : '关'} · 阻止进一步递归 ${raw.preventRecursion ? '开' : '关'} · 仅递归时检查 ${worldbookCompareValue(raw, 'delayUntilRecursion', 'delay_until_recursion', false) ? '开' : '关'}</span>` : ''}${renderWorldbookAdvancedDifferences(raw, differences)}</div>
+            <div class="ctb-worldbook-compare-meta"><span${differenceClass('状态')}>${escapeHTML(status)}</span><span${differenceClass('位置')}>${escapeHTML(position)}</span><span${differenceClass('深度')}>深度 ${worldbookDepth(raw)}</span><span${differenceClass('优先级')}>优先级 ${worldbookOrder(raw)}</span><span${differenceClass('关键词')}>主关键词：${escapeHTML(primary)}</span><span${differenceClass('关键词')}>次要关键词：${escapeHTML(secondary)}</span>${differences.includes('递归设置') ? `<span class="is-different">递归：不可递归 ${raw.excludeRecursion ? '开' : '关'} · 阻止进一步递归 ${raw.preventRecursion ? '开' : '关'} · 仅递归时检查 ${worldbookOriginalExtensionValue(raw, 'delayUntilRecursion', 'delay_until_recursion', false) ? '开' : '关'}</span>` : ''}${renderWorldbookAdvancedDifferences(raw, differences)}</div>
             <p>${highlightedContent || '（空内容）'}</p>
         </div>`;
     }
@@ -1568,6 +1567,12 @@ export function createWorldbookModule(deps) {
         worldbookDocument = null;
         worldbookEntries = [];
         worldbookSelected = new Set();
+        worldbookLoadedOnce = false;
+        worldbookSimulation = null;
+        worldbookCompareOpen = false;
+        worldbookCompareDraft = null;
+        worldbookCompareDocument = null;
+        worldbookCompareEntries = [];
     }
 
     async function beforePanelClose() {
@@ -1653,7 +1658,7 @@ export function createWorldbookModule(deps) {
 
     async function handleAction(action, data = {}) {
         switch (action) {
-            case 'refresh-worldbook': canDiscardWorldbookChanges(); await loadWorldbookManager({ force: true, book: worldbookBook }); return true;
+            case 'refresh-worldbook': stageWorldbookDraft(); await loadWorldbookManager({ force: true, book: worldbookBook }); return true;
             case 'create-worldbook': await createWorldbookBook(); return true;
             case 'rename-worldbook': await renameWorldbookBook(); return true;
             case 'delete-worldbook': await deleteWorldbookBook(); return true;

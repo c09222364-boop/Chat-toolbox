@@ -560,7 +560,7 @@ export function createIfBranchModule(deps) {
     function renderIfPrompts() {
         const active = Boolean(ifBranchMetadata());
         const rows = ifPrompts().map((prompt) => `<article class="ctb-if-prompt-card">
-            <div class="ctb-if-card-head"><div><strong>${escapeHTML(prompt.name)}</strong>${prompt.tags ? `<small>${escapeHTML(prompt.tags)}</small>` : ''}</div><span>${ifBranchCharacterCount(prompt.content)} 字</span></div>
+            <div class="ctb-if-card-head"><div><strong>${escapeHTML(prompt.name)}</strong>${prompt.tags ? `<small>${escapeHTML(prompt.tags)}</small>` : ''}</div><span>${countNonWhitespaceCharacters(prompt.content)} 字</span></div>
             <p>${escapeHTML(prompt.content)}</p>
             <div class="ctb-inline ctb-if-card-actions"><button type="button" class="ctb-button ctb-primary" data-action="start-if-branch" data-if-prompt-id="${escapeHTML(prompt.id)}"${active || ifBranchStarting ? ' disabled' : ''}>${ifBranchStarting ? '<i class="fa-solid fa-spinner fa-spin"></i> 正在开始…' : '开始支线'}</button><button type="button" class="ctb-button" data-action="fill-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">填入聊天框</button><button type="button" class="ctb-button" data-action="edit-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">编辑</button><button type="button" class="ctb-button ctb-danger" data-action="delete-if-prompt" data-if-prompt-id="${escapeHTML(prompt.id)}">删除</button></div>
         </article>`).join('');

@@ -1,7 +1,22 @@
 function lcsMatches(left, right, key = (value) => value) {
+    const prefix = [];
+    const suffix = [];
+    let start = 0;
+    let leftEnd = left.length;
+    let rightEnd = right.length;
+    while (start < leftEnd && start < rightEnd && key(left[start]) === key(right[start])) {
+        prefix.push([start, start]);
+        start += 1;
+    }
+    while (leftEnd > start && rightEnd > start && key(left[leftEnd - 1]) === key(right[rightEnd - 1])) {
+        suffix.push([--leftEnd, --rightEnd]);
+    }
+    suffix.reverse();
+    left = left.slice(start, leftEnd);
+    right = right.slice(start, rightEnd);
     const rows = left.length + 1;
     const columns = right.length + 1;
-    if (rows * columns > 180000) return [];
+    if (!left.length || !right.length || rows * columns > 180000) return prefix.concat(suffix);
     const table = Array.from({ length: rows }, () => new Uint16Array(columns));
     for (let i = left.length - 1; i >= 0; i -= 1) {
         for (let j = right.length - 1; j >= 0; j -= 1) {
@@ -10,12 +25,12 @@ function lcsMatches(left, right, key = (value) => value) {
                 : Math.max(table[i + 1][j], table[i][j + 1]);
         }
     }
-    const matches = [];
+    const matches = prefix;
     let i = 0;
     let j = 0;
     while (i < left.length && j < right.length) {
         if (key(left[i]) === key(right[j])) {
-            matches.push([i, j]);
+            matches.push([i + start, j + start]);
             i += 1;
             j += 1;
         } else if (table[i + 1][j] >= table[i][j + 1]) {
@@ -24,7 +39,7 @@ function lcsMatches(left, right, key = (value) => value) {
             j += 1;
         }
     }
-    return matches;
+    return matches.concat(suffix);
 }
 
 function structuredPromptLine(value) {
@@ -53,6 +68,7 @@ export function normalizeComparableText(value) {
 }
 
 function renderSentencePair(leftLine, rightLine, escapeHTML) {
+    if (leftLine === rightLine) return { left: escapeHTML(leftLine), right: escapeHTML(rightLine) };
     if (structuredPromptLine(leftLine) || structuredPromptLine(rightLine)) {
         return { left: marked(leftLine, true, escapeHTML), right: marked(rightLine, true, escapeHTML) };
     }
@@ -61,7 +77,7 @@ function renderSentencePair(leftLine, rightLine, escapeHTML) {
     if (left.length === 1 && right.length === 1) {
         return { left: marked(leftLine, true, escapeHTML), right: marked(rightLine, true, escapeHTML) };
     }
-    const matches = lcsMatches(left, right, (value) => String(value).trim());
+    const matches = lcsMatches(left, right);
     const leftSame = new Set(matches.map(([index]) => index));
     const rightSame = new Set(matches.map(([, index]) => index));
     return {

@@ -118,10 +118,6 @@ export function createPostEditModule(deps) {
         return parts.join('\n');
     }
     
-    function contentBlockText(value) {
-        return textFromValue(value);
-    }
-    
     function apiOutputText(json) {
         const text = textFromValue(json).trim();
         if (text) return text;
@@ -315,7 +311,7 @@ export function createPostEditModule(deps) {
             const generateRaw = context.generateRaw || host.generateRaw || host.SillyTavern?.generateRaw;
             if (typeof generateRaw !== 'function') throw new Error('酒馆没有提供可用的“跟随主接口”生成方法，请添加自定义渠道');
             const normalized = (Array.isArray(messages) ? messages : [])
-                .map((message) => ({ role: String(message?.role || 'user'), content: contentBlockText(message?.content) }))
+                .map((message) => ({ role: String(message?.role || 'user'), content: textFromValue(message?.content) }))
                 .filter((message) => message.content.trim());
             const firstSystem = normalized[0]?.role === 'system' ? normalized[0].content : '';
             const conversation = firstSystem ? normalized.slice(1) : normalized;
@@ -627,9 +623,10 @@ export function createPostEditModule(deps) {
     
     function buildPromptPreview(messages) {
         const items = Array.isArray(messages) ? messages : [];
+        const texts = items.map((message) => textFromValue(message?.content));
         return {
-            text: items.map((message) => contentBlockText(message?.content)).filter(Boolean).join('\n\n'),
-            characters: items.reduce((total, message) => total + countCharacters(contentBlockText(message?.content)), 0),
+            text: texts.filter(Boolean).join('\n\n'),
+            characters: texts.reduce((total, text) => total + countCharacters(text), 0),
             messages: items.length,
         };
     }
@@ -643,7 +640,7 @@ export function createPostEditModule(deps) {
             .replace(/\s*```$/i, '')
             .trim();
         try { return JSON.parse(text); } catch (_) {}
-        const start = [...text].findIndex((char) => char === '{' || char === '[');
+        const start = text.search(/[\[{]/);
         if (start < 0) return null;
         const stack = [];
         let quoted = false;

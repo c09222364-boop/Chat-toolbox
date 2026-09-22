@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.2.14
+// @version      1.2.15
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.2.14';
+    const VERSION = '1.2.15';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -297,7 +297,7 @@ import { createPostEditModule } from './post-edit.js';
 
     function syncTransientNotice() {
         if (!root || root.hidden) return;
-        const existing = root.querySelector('.ctb-notice-overlay');
+        const existing = root.querySelector('.ctb-notice-overlay[role="alertdialog"]');
         if (!transientNotice) {
             existing?.remove();
             return;
@@ -791,7 +791,9 @@ import { createPostEditModule } from './post-edit.js';
     function restorePanelScroll(tab = activeTab) {
         const state = panelScrollState.get(tab);
         if (!root) return;
+        const card = root.querySelector('.ctb-card');
         const apply = () => {
+            if (root.hidden || activeTab !== tab || root.querySelector('.ctb-card') !== card) return;
             const body = root.querySelector('.ctb-body');
             const tabs = root.querySelector('.ctb-tabs');
             if (state && body) { body.scrollTop = state.bodyTop; body.scrollLeft = state.bodyLeft; }

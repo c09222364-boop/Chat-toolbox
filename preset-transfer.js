@@ -4,6 +4,7 @@ export function createPresetTransferModule(deps) {
     const { host, getContext, deepClone, notify, renderPanel, getRoot, escapeHTML, infoButton, requestDialog, requestSaveBeforeClose } = deps;
 
     let presetTransferLoading = false;
+    let presetTransferLoadRevision = 0;
     let presetTransferLoadedOnce = false;
     let presetTransferSource = '';
     let presetTransferTarget = '';
@@ -11,8 +12,6 @@ export function createPresetTransferModule(deps) {
     let presetTransferLoadModeValue = 'all';
     let presetTransferSourceEntries = [];
     let presetTransferTargetEntries = [];
-    let presetTransferSourceDocument = null;
-    let presetTransferTargetDocument = null;
     let presetTransferSelected = new Set();
     let presetTransferSearch = '';
     let presetTransferVisibleLimit = 120;
@@ -124,10 +123,8 @@ export function createPresetTransferModule(deps) {
         entries.forEach((raw, index) => {
             const value = raw && typeof raw === 'object' ? raw : { content: String(raw ?? '') };
             const id = presetRawIdentifier(value, index);
-            // Malformed presets occasionally contain duplicate identifiers. Keep the
-            // first one addressable and give the later row a deterministic display id.
+            // Duplicate identifiers address the first entry only.
             if (!byId.has(id)) byId.set(id, { raw: value, index });
-            else byId.set(`${id}#${index}`, { raw: value, index });
         });
         const records = [];
         const seen = new Set();
@@ -198,20 +195,6 @@ export function createPresetTransferModule(deps) {
         return String(item?.identifier ?? item?.id ?? item?.uid ?? '');
     }
     
-    function addPresetPromptOrder(document, identifier, enabled = true, anchor = { kind: 'top', anchorId: '' }) {
-        const group = presetMainPromptOrder(document, true);
-        if (!group) return;
-        const id = String(identifier);
-        group.order = group.order.filter((item) => presetOrderIdentifier(item) !== id);
-        const item = { identifier: id, enabled: enabled !== false };
-        let index = anchor?.kind === 'after' && anchor.anchorId ? group.order.length : 0;
-        if (anchor?.kind === 'after' && anchor.anchorId) {
-            const anchorIndex = group.order.findIndex((entry) => presetOrderIdentifier(entry) === String(anchor.anchorId));
-            if (anchorIndex >= 0) index = anchorIndex + 1;
-        }
-        group.order.splice(index, 0, item);
-    }
-    
     function addPresetPromptOrders(document, items, anchor = { kind: 'top', anchorId: '' }) {
         const group = presetMainPromptOrder(document, true);
         if (!group) return;
@@ -253,15 +236,6 @@ export function createPresetTransferModule(deps) {
         return selected.filter((entry) => !entry.marker);
     }
     
-    function presetInsertIndex(order, anchor) {
-        if (anchor?.kind === 'top') return 0;
-        if (anchor?.kind === 'after' && anchor.anchorId) {
-            const index = order.findIndex((item) => presetOrderIdentifier(item) === String(anchor.anchorId));
-            if (index >= 0) return index + 1;
-        }
-        return 0;
-    }
-    
     function verifyPresetOperation(document, ids, { requireOrder = true } = {}) {
         const expected = new Set([...ids].map(String));
         const records = presetTransferRecords(document);
@@ -292,8 +266,6 @@ export function createPresetTransferModule(deps) {
 
     async function loadWorkingPresetDocument(manager, name) {
         if (presetTransferPendingDocuments.has(name)) return deepClone(presetTransferPendingDocuments.get(name));
-        if (name === presetTransferSource && presetTransferSourceDocument) return deepClone(presetTransferSourceDocument);
-        if (name === presetTransferTarget && presetTransferTargetDocument) return deepClone(presetTransferTargetDocument);
         return loadPresetTransferDocument(manager, name);
     }
 
@@ -304,32 +276,34 @@ export function createPresetTransferModule(deps) {
         presetEntryArrayInfo(next);
         presetTransferPendingDocuments.set(presetName, next);
         if (presetName === presetTransferSource) {
-            presetTransferSourceDocument = deepClone(next);
             presetTransferSourceEntries = presetTransferRecords(next);
         }
         if (presetName === presetTransferTarget) {
-            presetTransferTargetDocument = deepClone(next);
             presetTransferTargetEntries = presetTransferRecords(next);
         }
     }
 
     async function savePendingPresetDocuments() {
-        if (presetTransferSaving || !presetTransferPendingDocuments.size) return true;
+        if (presetTransferSaving) return false;
+        if (!presetTransferPendingDocuments.size) return true;
         presetTransferSaving = true;
         renderPanel();
         try {
             const manager = getPresetTransferManager();
             for (const [name, document] of [...presetTransferPendingDocuments.entries()]) {
                 const verified = await savePresetTransferDocument(manager, name, document);
+                if (presetTransferPendingDocuments.get(name) !== document) continue;
                 presetTransferPendingDocuments.delete(name);
                 if (name === presetTransferSource) {
-                    presetTransferSourceDocument = deepClone(verified);
                     presetTransferSourceEntries = presetTransferRecords(verified);
                 }
                 if (name === presetTransferTarget) {
-                    presetTransferTargetDocument = deepClone(verified);
                     presetTransferTargetEntries = presetTransferRecords(verified);
                 }
+            }
+            if (presetTransferPendingDocuments.size) {
+                notify('本次修改已保存；期间新增的修改仍已暂存，请再次保存', 'info');
+                return false;
             }
             notify('预设修改已全部保存', 'success');
             return true;
@@ -345,8 +319,11 @@ export function createPresetTransferModule(deps) {
     
     async function loadPresetTransfer({ force = false } = {}) {
         if (presetTransferLoading && !force) return;
+        const revision = ++presetTransferLoadRevision;
         presetTransferLoading = true;
         presetTransferError = '';
+        presetTransferSourceEntries = [];
+        presetTransferTargetEntries = [];
         renderPanel();
         try {
             const manager = getPresetTransferManager();
@@ -360,25 +337,27 @@ export function createPresetTransferModule(deps) {
                     ? presetTransferTarget
                     : (names.find((name) => name !== presetTransferSource) || '');
             }
-            presetTransferSourceDocument = await loadWorkingPresetDocument(manager, presetTransferSource);
-            presetTransferSourceEntries = presetTransferRecords(presetTransferSourceDocument);
-            if (presetTransferTarget) {
-                presetTransferTargetDocument = await loadWorkingPresetDocument(manager, presetTransferTarget);
-                presetTransferTargetEntries = presetTransferRecords(presetTransferTargetDocument);
-            } else {
-                presetTransferTargetDocument = null;
-                presetTransferTargetEntries = [];
-            }
+            const [source, target] = await Promise.all([
+                loadWorkingPresetDocument(manager, presetTransferSource),
+                presetTransferTarget ? loadWorkingPresetDocument(manager, presetTransferTarget) : null,
+            ]);
+            if (revision !== presetTransferLoadRevision) return;
+            const sourceEntries = presetTransferRecords(source);
+            const targetEntries = target ? presetTransferRecords(target) : [];
+            presetTransferSourceEntries = sourceEntries;
+            presetTransferTargetEntries = targetEntries;
             presetTransferSelected = new Set();
             presetTransferAnchor = { kind: 'top', anchorId: '' };
             presetTransferDraft = null;
             presetTransferVisibleLimit = 120;
         } catch (error) {
-            presetTransferError = error.message || String(error);
+            if (revision === presetTransferLoadRevision) presetTransferError = error.message || String(error);
         } finally {
-            presetTransferLoading = false;
-            presetTransferLoadedOnce = true;
-            renderPanel();
+            if (revision === presetTransferLoadRevision) {
+                presetTransferLoading = false;
+                presetTransferLoadedOnce = true;
+                renderPanel();
+            }
         }
     }
     
@@ -417,8 +396,9 @@ export function createPresetTransferModule(deps) {
     }
     
     function clonePresetEntriesIntoDocument(targetDocument, targetInfo, selected, anchor, { renameCopies = false } = {}) {
-        const existingIds = new Set(presetTransferRecords(targetDocument).map((entry) => String(entry.id)));
-        const existingNames = new Set(presetTransferRecords(targetDocument).map((entry) => String(entry.name)));
+        const records = presetTransferRecords(targetDocument);
+        const existingIds = new Set(records.map((entry) => String(entry.id)));
+        const existingNames = new Set(records.map((entry) => String(entry.name)));
         const clones = [];
         for (const entry of selected) {
             const raw = deepClone(entry.raw);
@@ -455,12 +435,7 @@ export function createPresetTransferModule(deps) {
                 selectedOrder.push({ identifier: String(entry.id), enabled: entry.enabled !== false });
             }
         }
-        group.order = group.order.filter((item) => !selectedIds.has(presetOrderIdentifier(item)));
-        const index = presetInsertIndex(group.order, presetAnchorForOperation());
-        group.order.splice(index, 0, ...selectedOrder.map((item) => ({
-            identifier: presetOrderIdentifier(item),
-            enabled: item.enabled !== false,
-        })));
+        addPresetPromptOrders(document, selectedOrder, presetAnchorForOperation());
         verifyPresetOperation(document, selectedIds);
         stagePresetDocument(presetTransferSource, document);
         return selectedIds;
@@ -564,7 +539,7 @@ export function createPresetTransferModule(deps) {
         presetTransferDraft = {
             id: String(entry.id),
             raw: deepClone(entry.raw),
-            enabled: entry.enabled !== false,
+            enabled: entry.inserted && entry.enabled !== false,
             side: normalizedSide,
             presetName,
             surface: surface === 'compare' ? 'compare' : 'list',
@@ -578,6 +553,7 @@ export function createPresetTransferModule(deps) {
         const manager = getPresetTransferManager();
         const presetName = String(draft.presetName || presetTransferSource);
         const document = await loadWorkingPresetDocument(manager, presetName);
+        const original = JSON.stringify(document);
         const info = presetEntryArrayInfo(document);
         const index = info.entries.findIndex((raw, rawIndex) => presetRawIdentifier(raw, rawIndex) === draft.id);
         if (index < 0) throw new Error('条目已不存在，无法保存');
@@ -590,12 +566,12 @@ export function createPresetTransferModule(deps) {
         if (group) {
             const orderItem = group.order.find((item) => presetOrderIdentifier(item) === draft.id);
             if (orderItem) orderItem.enabled = draft.enabled !== false;
-            else if (draft.enabled !== false) addPresetPromptOrder(document, draft.id, true, { kind: 'top', anchorId: '' });
+            else if (draft.enabled !== false) addPresetPromptOrders(document, [{ identifier: draft.id, enabled: true }]);
         } else if (draft.enabled !== false) {
-            addPresetPromptOrder(document, draft.id, true, { kind: 'top', anchorId: '' });
+            addPresetPromptOrders(document, [{ identifier: draft.id, enabled: true }]);
         }
         verifyPresetOperation(document, [draft.id], { requireOrder: false });
-        stagePresetDocument(presetName, document);
+        if (JSON.stringify(document) !== original) stagePresetDocument(presetName, document);
         presetTransferDraft = null;
     }
     
@@ -730,7 +706,7 @@ export function createPresetTransferModule(deps) {
                 const checkbox = selectable ? `<input type="checkbox" data-preset-entry-id="${escapeHTML(id)}"${checked ? ' checked' : ''}${entry.marker ? ' disabled' : ''}>` : '';
                 const toggleAttrs = entry.marker ? ' disabled' : ` data-action="toggle-preset-entry" data-preset-entry-id="${escapeHTML(id)}" data-preset-side="${side}" aria-expanded="${expanded ? 'true' : 'false'}"`;
                 return `<article class="ctb-preset-entry${checked ? ' is-selected' : ''}${entry.marker ? ' is-locked' : ''}${expanded ? ' is-expanded' : ''}">
-                    <div class="ctb-preset-entry-head">${checkbox}<button type="button" class="ctb-preset-entry-title"${toggleAttrs}>${escapeHTML(entry.name)}</button><span class="ctb-preset-entry-status">${entry.inserted ? (entry.enabled ? '启用' : '停用') : '未加入主顺序'}</span><button type="button" class="ctb-preset-entry-chevron"${toggleAttrs} aria-label="${expanded ? '收起' : '展开'} ${escapeHTML(entry.name)}"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></button></div>
+                    <div class="ctb-preset-entry-head${selectable ? ' is-selectable' : ''}">${checkbox}<button type="button" class="ctb-preset-entry-title"${toggleAttrs}>${escapeHTML(entry.name)}</button><span class="ctb-preset-entry-status">${entry.inserted ? (entry.enabled ? '启用' : '停用') : '未加入主顺序'}</span><button type="button" class="ctb-preset-entry-chevron"${toggleAttrs} aria-label="${expanded ? '收起' : '展开'} ${escapeHTML(entry.name)}"><svg viewBox="0 0 16 16" focusable="false"><path d="M3.5 6 8 10.5 12.5 6"></path></svg></button></div>
                     ${expanded ? `<div class="ctb-preset-entry-editor">${renderPresetDraftFields()}</div>` : ''}
                 </article>`;
             }).join('');
@@ -775,10 +751,10 @@ export function createPresetTransferModule(deps) {
     }
 
     function discardPresetChanges() {
+        presetTransferLoadRevision += 1;
+        presetTransferLoading = false;
         presetTransferPendingDocuments.clear();
         presetTransferDraft = null;
-        presetTransferSourceDocument = null;
-        presetTransferTargetDocument = null;
         presetTransferSourceEntries = [];
         presetTransferTargetEntries = [];
         presetTransferSelected = new Set();

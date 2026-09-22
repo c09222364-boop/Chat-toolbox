@@ -215,7 +215,7 @@ export function createSearchExportModule(deps) {
     }
     
     function rememberUndo(entries, label, saved = false) {
-        lastUndo = { entries, label, saved, at: Date.now() };
+        lastUndo = { entries, label, saved, chatKey: chatKey() };
     }
     
     async function undoLast() {
@@ -224,6 +224,7 @@ export function createSearchExportModule(deps) {
             return;
         }
         const backup = lastUndo;
+        if (backup.chatKey !== chatKey()) return notify('请回到原聊天再撤销这次修改', 'warning');
         if (backup.staged) {
             backup.entries.forEach((entry) => stageValue(entry.rawIndex, entry.field, entry.before));
             lastUndo = null;
