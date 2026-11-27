@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         聊天工具箱（查找、导出与 AI 改写）
-// @version      1.2.17
+// @version      1.2.18
 // @description  SillyTavern 当前聊天的楼层导航、暂存式查找替换、TXT/EPUB 导出、AI 词句修改、IF 支线收藏、世界书管理与预设条目转移
 // @match        *://*/*
 // ==/UserScript==
@@ -14,7 +14,7 @@ import { createPostEditModule } from './post-edit.js';
 (function () {
     'use strict';
 
-    const VERSION = '1.2.17';
+    const VERSION = '1.2.18';
     const PREFIX = 'chat-toolbox';
     const ROOT_ID = `${PREFIX}-root`;
     const ENTRY_ID = `${PREFIX}-menu-entry`;
@@ -467,6 +467,35 @@ import { createPostEditModule } from './post-edit.js';
         return Boolean(message?.is_user || message?.role === 'user');
     }
 
+    async function currentUserIdentity() {
+        const personas = await import(new URL('scripts/personas.js', doc.baseURI).href);
+        const context = getContext();
+        const name = String(context.name1 || '').trim();
+        const avatarId = personas.user_avatar;
+        if (!name || !avatarId) throw new Error('请先在酒馆选择用户名称和头像');
+        const avatar = typeof context.getThumbnailUrl === 'function'
+            ? context.getThumbnailUrl('persona', avatarId)
+            : personas.getUserAvatar(avatarId);
+        return { name, avatar };
+    }
+
+    async function refreshVisibleIdentity(rawIndex) {
+        const message = getChat()[rawIndex];
+        const node = doc.querySelector(`.mes[mesid="${escapeCss(rawIndex)}"]`);
+        if (!message || !node) return;
+        try {
+            const avatar = message.force_avatar || (isUserMessage(message) ? (await currentUserIdentity()).avatar : '');
+            if (getChat()[rawIndex] !== message) return;
+            node.setAttribute('ch_name', messageName(message));
+            node.setAttribute('force_avatar', String(Boolean(message.force_avatar)));
+            node.querySelectorAll('.name_text').forEach(label => { label.textContent = messageName(message); });
+            const image = node.querySelector('.avatar img');
+            if (image && avatar) image.setAttribute('src', avatar);
+        } catch (error) {
+            console.warn('[聊天工具箱] 名称头像刷新失败，重新打开聊天后显示', error);
+        }
+    }
+
     function isAssistantMessage(message) {
         return Boolean(message) && !isUserMessage(message) && !message.is_system && message.role !== 'system';
     }
@@ -540,8 +569,8 @@ import { createPostEditModule } from './post-edit.js';
             return entries.every((entry) => {
                 const message = messages[entry.rawIndex];
                 if (!message) return false;
-                const actual = entry.field === 'name' ? String(message.name ?? '') : messageText(message);
-                const expected = entry.normalize === false
+                const actual = entry.field === 'force_avatar' ? message.force_avatar : entry.field === 'name' ? String(message.name ?? '') : messageText(message);
+                const expected = entry.field === 'force_avatar' ? entry.after : entry.normalize === false
                     ? String(entry.after)
                     : entry.field === 'mes' ? normalizeBlankLines(entry.after) : String(entry.after);
                 return actual === expected;
@@ -645,6 +674,8 @@ import { createPostEditModule } from './post-edit.js';
 
     const searchExport = createSearchExportModule({
         host,
+        currentUserIdentity,
+        refreshVisibleIdentity,
         doc,
         prefix: PREFIX,
         maxResults: MAX_RESULTS,

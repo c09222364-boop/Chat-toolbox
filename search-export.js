@@ -6,7 +6,7 @@ export function createSearchExportModule(deps) {
         escapeHTML, escapeXml, escapeRegex, escapeCss, saveChat,
         verifySavedEntries, refreshVisibleMessage, emitMessageEdited,
         emitMessageUpdated, download, notify, renderPanel, closePanel,
-        getRoot, infoButton, requestDialog,
+        getRoot, infoButton, requestDialog, currentUserIdentity, refreshVisibleIdentity,
     } = deps;
     const PREFIX = prefix;
     const MAX_RESULTS = maxResults;
@@ -18,8 +18,9 @@ export function createSearchExportModule(deps) {
     let dirtyChanges = new Map();
     let searchSaveState = { saving: false, phase: '', startedAt: 0 };
     let searchSaveTimer = null;
+    let userIdentityLoading = false;
     const ui = {
-        query: '', replacement: '', scope: 'mes', searchTag: '', regex: false, floor: '',
+        query: '', replacement: '', scope: 'mes', searchTag: '', tagEnabled: false, regex: false, floor: '',
         bookmarkEditing: false, bookmarkName: '', exportFilename: '',
         exportStart: '', exportEnd: '', exportTags: '', exportIncludeUser: false,
         exportShowName: true, exportShowFloor: false, exportClean: true,
@@ -54,10 +55,10 @@ export function createSearchExportModule(deps) {
     }
     
     function fieldValue(row, scope) {
-        if (scope === 'name' || scope === 'mes') {
+        if (scope === 'mes') {
             const staged = dirtyChanges.get(dirtyKey(row.rawIndex, scope));
             if (staged) return staged.after;
-            return scope === 'name' ? row.name : row.text;
+            return row.text;
         }
         if (scope === 'json') {
             try { return JSON.stringify(row.raw); } catch (_) { return ''; }
@@ -93,8 +94,9 @@ export function createSearchExportModule(deps) {
     }
 
     function searchTagName() {
-        const value = ui.scope === 'mes' ? ui.searchTag.trim() : '';
-        if (!value) return '';
+        if (ui.scope !== 'mes' || !ui.tagEnabled) return '';
+        const value = ui.searchTag.trim();
+        if (!value) throw new Error('已勾选限定标签，请填写标签名或取消勾选');
         const tag = value.startsWith('<') && value.endsWith('>') ? value.slice(1, -1) : value;
         if (!/^[A-Za-z_\u4e00-\u9fff][\w:.\-\u4e00-\u9fff]*$/.test(tag)) throw new Error('请填写一个标签名，例如 content');
         return tag.toLowerCase();
@@ -131,7 +133,7 @@ export function createSearchExportModule(deps) {
     }
 
     function searchKey() {
-        return JSON.stringify([chatKey(), ui.scope, ui.query, ui.regex, ui.scope === 'mes' ? ui.searchTag.trim() : '']);
+        return JSON.stringify([chatKey(), ui.scope, ui.query, ui.regex, ui.scope === 'mes' && ui.tagEnabled ? ui.searchTag.trim() : null]);
     }
     
     function executeSearch({ preserveIndex = false, silent = false } = {}) {
@@ -206,15 +208,21 @@ export function createSearchExportModule(deps) {
     }
     
     
-    async function refreshChangedRows(rawIndexes) {
+    async function refreshChangedRows(entries) {
+        const rawIndexes = [...new Set(entries.map(entry => entry.rawIndex))];
+        const textIndexes = new Set(entries.filter(entry => entry.field === 'mes').map(entry => entry.rawIndex));
+        const identityIndexes = new Set(entries.filter(entry => entry.field !== 'mes').map(entry => entry.rawIndex));
         const total = rawIndexes.length;
         for (let start = 0; start < total; start += 20) {
             const chunk = rawIndexes.slice(start, start + 20);
-            chunk.forEach((rawIndex) => {
-                refreshVisibleMessage(rawIndex);
-                emitMessageEdited(rawIndex);
+            for (const rawIndex of chunk) {
+                if (textIndexes.has(rawIndex)) {
+                    refreshVisibleMessage(rawIndex);
+                    emitMessageEdited(rawIndex);
+                }
+                if (identityIndexes.has(rawIndex)) await refreshVisibleIdentity(rawIndex);
                 emitMessageUpdated(rawIndex);
-            });
+            }
             searchSaveState.phase = `聊天文件已保存，正在更新页面 ${Math.min(start + chunk.length, total)} / ${total}…`;
             updateSearchSaveStatus();
             if (start + chunk.length < total) {
@@ -226,41 +234,52 @@ export function createSearchExportModule(deps) {
     function dirtyKey(rawIndex, field) {
         return `${rawIndex}:${field}`;
     }
+
+    function pendingMessageCount() {
+        return new Set([...dirtyChanges.values()].map(entry => entry.rawIndex)).size;
+    }
     
     function actualFieldValue(rawIndex, field) {
         const message = getChat()[rawIndex];
-        return field === 'name' ? String(message?.name ?? '') : messageText(message);
+        return field === 'force_avatar' ? message?.force_avatar : field === 'name' ? String(message?.name ?? '') : messageText(message);
     }
     
     function stageValue(rawIndex, field, value) {
         const key = dirtyKey(rawIndex, field);
         const existing = dirtyChanges.get(key);
         const before = existing ? existing.before : actualFieldValue(rawIndex, field);
-        if (String(value) === String(before)) dirtyChanges.delete(key);
-        else dirtyChanges.set(key, { rawIndex, field, before, after: String(value), chatKey: chatKey() });
+        if (value === before) dirtyChanges.delete(key);
+        else dirtyChanges.set(key, { rawIndex, field, before, after: value, chatKey: chatKey(), message: getChat()[rawIndex] });
     }
     
     function rememberUndo(entries, label, saved = false) {
         lastUndo = { entries, label, saved, chatKey: chatKey() };
     }
 
-    function restoreChatEntries(chat, entries) {
+    function writeChatField(message, field, value) {
+        if (field === 'mes') setMessageText(message, value);
+        else if (value === undefined) delete message[field];
+        else message[field] = value;
+    }
+
+    async function restoreChatEntries(chat, entries) {
         entries.forEach((entry) => {
             const message = chat[entry.rawIndex];
             if (!message) return;
-            if (entry.field === 'name') message.name = entry.before;
-            else setMessageText(message, entry.before);
-            refreshVisibleMessage(entry.rawIndex);
+            writeChatField(message, entry.field, entry.before);
         });
+        await refreshChangedRows(entries);
     }
     
     async function undoLast() {
+        if (searchSaveState.saving) return notify('聊天正在保存，请完成后再撤销', 'info');
         if (!lastUndo?.entries?.length) {
             notify('本次页面会话没有可撤销的操作', 'info');
             return;
         }
         const backup = lastUndo;
         if (backup.chatKey !== chatKey()) return notify('请回到原聊天再撤销这次修改', 'warning');
+        if (backup.entries.some(entry => entry.message && getChat()[entry.rawIndex] !== entry.message)) return notify('消息顺序已变化，不能撤销到其他楼层', 'warning');
         if (backup.staged) {
             backup.entries.forEach((entry) => stageValue(entry.rawIndex, entry.field, entry.before));
             lastUndo = null;
@@ -269,7 +288,7 @@ export function createSearchExportModule(deps) {
             return;
         }
         const chat = getChat();
-        restoreChatEntries(chat, backup.entries);
+        await restoreChatEntries(chat, backup.entries);
         const saved = backup.saved ? await saveChat() : true;
         lastUndo = null;
         renderPanel();
@@ -322,7 +341,7 @@ export function createSearchExportModule(deps) {
             lastUndo.staged = true;
             executeSearch({ preserveIndex: false, silent: true });
             selectNextAfterReplacement(result);
-            notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${dirtyChanges.size} 条待保存`, 'success');
+            notify(`已暂存并定位到下一处；聊天界面尚未改动，当前 ${pendingMessageCount()} 条待保存`, 'success');
         } catch (error) {
             notify(error.message, 'error');
         }
@@ -392,7 +411,7 @@ export function createSearchExportModule(deps) {
         const chat = getChat();
         for (const entry of entries) {
             if (entry.chatKey !== chatKey()) return notify('当前聊天已经切换。为避免写错文件，本次暂存没有保存', 'error');
-            if (!chat[entry.rawIndex]) return notify(`楼层索引 ${entry.rawIndex} 已不存在，请刷新后重新查找`, 'error');
+            if (!chat[entry.rawIndex] || chat[entry.rawIndex] !== entry.message) return notify(`楼层索引 ${entry.rawIndex} 已变化，请重新暂存修改`, 'error');
             if (actualFieldValue(entry.rawIndex, entry.field) !== entry.before) {
                 return notify(`有楼层在暂存后发生了变化。为避免覆盖新内容，本次没有保存，请重新查找`, 'error');
             }
@@ -405,8 +424,7 @@ export function createSearchExportModule(deps) {
         try {
             entries.forEach((entry) => {
                 const message = chat[entry.rawIndex];
-                if (entry.field === 'name') message.name = entry.after;
-                else setMessageText(message, entry.after);
+                writeChatField(message, entry.field, entry.after);
             });
             if (metadata && typeof metadata === 'object') metadata.tainted = true;
             searchSaveState.phase = '正在一次保存整个聊天文件…';
@@ -417,15 +435,14 @@ export function createSearchExportModule(deps) {
             updateSearchSaveStatus();
             const verified = await verifySavedEntries(entries, { timeoutMs: 1500 });
             if (verified === false) throw new Error('聊天文件回读结果与暂存稿不一致，可能是酒馆保存超时');
-            const count = entries.length;
+            const count = new Set(entries.map(entry => entry.rawIndex)).size;
             dirtyChanges.clear();
-            rememberUndo(entries.map((entry) => ({ rawIndex: entry.rawIndex, field: entry.field, before: entry.before })), `保存 ${count} 条替换`, true);
-            const changedRows = [...new Set(entries.map((entry) => entry.rawIndex))];
-            await refreshChangedRows(changedRows);
+            rememberUndo(entries, `保存 ${count} 条修改`, true);
+            await refreshChangedRows(entries);
             searchSaveState.phase = '保存完成';
             notify(`已一次写入并保存 ${count} 条修改`, 'success');
         } catch (error) {
-            restoreChatEntries(chat, entries);
+            await restoreChatEntries(chat, entries);
             if (metadata && typeof metadata === 'object') metadata.tainted = previousTainted;
             notify(`保存失败，已恢复聊天内存；暂存稿仍保留：${error.message}`, 'error');
         } finally {
@@ -656,11 +673,57 @@ export function createSearchExportModule(deps) {
     
     
     function searchScopeLabel() {
-        return ({ mes: '正文 mes', name: '发言者 name', json: '完整消息 JSON（只搜索）' }[ui.scope]);
+        return ui.scope === 'json' ? '完整消息 JSON（只搜索）' : '正文 mes';
+    }
+
+    async function stageCurrentUser() {
+        if (userIdentityLoading || searchSaveState.saving) return;
+        userIdentityLoading = true;
+        const key = chatKey();
+        const chat = getChat();
+        try {
+            const identity = await currentUserIdentity();
+            if (!identity?.name || !identity?.avatar) throw new Error('请先在酒馆选择用户名称和头像');
+            if (key !== chatKey() || chat !== getChat()) throw new Error('聊天已切换，请在目标聊天中重新操作');
+            if ([...dirtyChanges.values()].some(entry => entry.chatKey !== key || chat[entry.rawIndex] !== entry.message)) throw new Error('暂存所属聊天或楼层已变化，请关闭工具箱后重新操作');
+            const changed = [];
+            for (const [rawIndex, message] of chat.entries()) {
+                if (!isUserMessage(message) || message.is_system || message.role === 'system') continue;
+                for (const [field, after] of [['name', identity.name], ['force_avatar', identity.avatar]]) {
+                    const before = dirtyChanges.get(dirtyKey(rawIndex, field))?.after ?? actualFieldValue(rawIndex, field);
+                    if (before !== after) changed.push({ rawIndex, field, before, after, message });
+                }
+            }
+            if (!changed.length) return notify('当前聊天的用户名称和头像已一致', 'info');
+            const count = new Set(changed.map(entry => entry.rawIndex)).size;
+            const confirmed = await requestDialog({
+                title: '更新为当前用户',
+                message: `将当前聊天的 ${count} 条用户消息更新为“${identity.name}”及其当前头像。正文和角色回复不变。确认后先暂存，点击“保存修改”才写入聊天。`,
+                confirmLabel: '暂存更新',
+            });
+            if (!confirmed) return;
+            const current = await currentUserIdentity();
+            if (key !== chatKey() || chat !== getChat() || current.name !== identity.name || current.avatar !== identity.avatar
+                || changed.some(entry => chat[entry.rawIndex] !== entry.message)) throw new Error('聊天或当前用户已变化，请重新确认');
+            if (searchSaveState.saving) throw new Error('聊天正在保存，请完成后再操作');
+            changed.forEach(entry => stageValue(entry.rawIndex, entry.field, entry.after));
+            rememberUndo(changed, `更新 ${count} 条用户消息的名称与头像`);
+            lastUndo.staged = true;
+            ui.scope = 'mes';
+            results = [];
+            currentResultIndex = -1;
+            renderPanel();
+            notify(`已暂存 ${count} 条用户消息，点击“保存修改”写入；关闭工具箱会丢弃`, 'success');
+        } catch (error) {
+            notify(error.message || String(error), 'error');
+        } finally {
+            userIdentityLoading = false;
+        }
     }
     
     function renderSearchTab() {
         const bookmarkRows = currentBookmarks();
+        const pendingCount = pendingMessageCount();
         const list = results.length ? `
             <div class="ctb-results" id="ctb-results" data-ctb-scroll-key="search-results">
                 <div class="ctb-results-title">找到 ${results.length}${results.length >= MAX_RESULTS ? '+' : ''} 条结果（点击跳转）</div>
@@ -687,22 +750,23 @@ export function createSearchExportModule(deps) {
                 <div class="ctb-scope-row">
                     <button type="button" class="ctb-scope${ui.scope === 'mes' ? ' is-active' : ''}" data-action="set-scope" data-scope="mes">正文 mes</button>
                     <button type="button" class="ctb-scope ctb-clean-blanks" data-action="remove-extra-blank-lines" title="把正文中的三个及以上连续换行压缩成两个换行；修改只暂存，需另行保存">去除多余空行</button>
-                    <button type="button" class="ctb-scope${ui.scope === 'name' ? ' is-active' : ''}" data-action="set-scope" data-scope="name">发言者 name</button>
+                    <button type="button" class="ctb-scope" data-action="sync-current-user"${searchSaveState.saving ? ' disabled' : ''}>更新用户</button>
                     <button type="button" class="ctb-scope${ui.scope === 'json' ? ' is-active' : ''}" data-action="set-scope" data-scope="json">完整消息 JSON</button>
                 </div>
-                ${ui.scope === 'mes' ? `<label class="ctb-search-tag"><span>限定标签</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content；留空查全部正文" value="${escapeXml(ui.searchTag)}"></label>` : ''}
                 <div class="ctb-inline ctb-search-row">
                     <input class="ctb-input" id="ctb-query" placeholder="输入要查找的内容…" value="${escapeHTML(ui.query)}">
                     <label class="ctb-check"><input id="ctb-regex" type="checkbox"${ui.regex ? ' checked' : ''}> 正则</label>
+                    ${ui.scope === 'mes' ? `<label class="ctb-check"><input id="ctb-search-tag-enabled" type="checkbox"${ui.tagEnabled ? ' checked' : ''}> 限定标签</label>` : ''}
                     <button type="button" class="ctb-button ctb-primary" data-action="find"><i class="fa-solid fa-magnifying-glass"></i> 查找</button>
                 </div>
+                ${ui.scope === 'mes' && ui.tagEnabled ? `<label class="ctb-search-tag"><span>标签名</span><input class="ctb-input" id="ctb-search-tag" placeholder="例如 content" value="${escapeXml(ui.searchTag)}"></label>` : ''}
                 <div class="ctb-inline ctb-nav-row">
                     <button type="button" class="ctb-icon-button" data-action="previous-result" ${results.length ? '' : 'disabled'} title="上一条"><i class="fa-solid fa-arrow-up"></i></button>
                     <button type="button" class="ctb-icon-button" data-action="next-result" ${results.length ? '' : 'disabled'} title="下一条"><i class="fa-solid fa-arrow-down"></i></button>
                     <span class="ctb-result-counter">${results.length ? `${currentResultIndex + 1} / ${results.length}` : '0 / 0'}</span>
                     ${infoButton('search-results')}
                 </div>
-${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${searchSaveState.saving ? ' disabled' : ''}><button type="button" class="ctb-button" data-action="replace-current"${searchSaveState.saving ? ' disabled' : ''}>替换当前</button><button type="button" class="ctb-button ctb-danger" data-action="replace-all"${searchSaveState.saving ? ' disabled' : ''}>整体替换</button><button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${dirtyChanges.size && !searchSaveState.saving ? '' : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${dirtyChanges.size ? ` (${dirtyChanges.size})` : ''}`}</button></div>${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>' : dirtyChanges.size ? `<div class="ctb-staged-note">已暂存 ${dirtyChanges.size} 条消息；点击“保存修改”才写入聊天，关闭工具箱会丢弃未保存的替换。</div>` : ''}` : `<div class="ctb-info-line">${infoButton('json-readonly')}</div>`}
+${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input" id="ctb-replacement" placeholder="替换为（可以留空）" value="${escapeHTML(ui.replacement)}"${searchSaveState.saving ? ' disabled' : ''}><button type="button" class="ctb-button" data-action="replace-current"${searchSaveState.saving ? ' disabled' : ''}>替换当前</button><button type="button" class="ctb-button ctb-danger" data-action="replace-all"${searchSaveState.saving ? ' disabled' : ''}>整体替换</button><button type="button" class="ctb-button ctb-save" data-action="save-search-changes"${pendingCount && !searchSaveState.saving ? '' : ' disabled'}>${searchSaveState.saving ? '正在保存…' : `保存修改${pendingCount ? ` (${pendingCount})` : ''}`}</button></div>${searchSaveState.saving ? '<div class="ctb-save-progress"><span class="ctb-save-spinner"></span><span id="ctb-save-status">正在保存，请勿刷新页面。</span></div>' : pendingCount ? `<div class="ctb-staged-note">已暂存 ${pendingCount} 条消息；点击“保存修改”才写入聊天，关闭工具箱会丢弃未保存的替换。</div>` : ''}` : `<div class="ctb-info-line">${infoButton('json-readonly')}</div>`}
                 ${lastUndo ? `<div class="ctb-undo-row"><span>可撤销：${escapeHTML(lastUndo.label)}</span>${infoButton('undo')}<button type="button" class="ctb-button" data-action="undo">撤销上次</button></div>` : ''}
             </section>
             ${list}`;
@@ -750,6 +814,12 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
     function handleChange(target) {
         const id = target?.id;
         if (id === 'ctb-regex') ui.regex = target.checked;
+        else if (id === 'ctb-search-tag-enabled') {
+            ui.tagEnabled = target.checked;
+            results = [];
+            currentResultIndex = -1;
+            renderPanel();
+        }
         else if (id === 'ctb-export-clean') ui.exportClean = target.checked;
         else if (id === 'ctb-export-user') ui.exportIncludeUser = target.checked;
         else if (id === 'ctb-export-name') ui.exportShowName = target.checked;
@@ -761,6 +831,7 @@ ${canReplace ? `<div class="ctb-inline ctb-replace-row"><input class="ctb-input"
 
     async function handleAction(action, data = {}) {
         switch (action) {
+            case 'sync-current-user': await stageCurrentUser(); return true;
             case 'jump-floor': jumpToFloor(ui.floor); return true;
             case 'open-bookmark': ui.bookmarkEditing = true; ui.bookmarkName = ui.bookmarkName || (ui.floor !== '' ? `楼层 ${ui.floor}` : ''); renderPanel(); return true;
             case 'cancel-bookmark': ui.bookmarkEditing = false; renderPanel(); return true;
