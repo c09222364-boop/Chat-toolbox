@@ -142,8 +142,6 @@
 ## 致谢
 
 - [SillyTavern](https://github.com/SillyTavern/SillyTavern)
-- 世界书管理交互参考：[WorldbookEditor](https://github.com/conniegarde8/WorldbookEditor)
-- 预设条目转移交互参考：[preset-transfer](https://github.com/Lorenzzz-Elio/preset-transfer)
 
 ## 隐私说明
 
